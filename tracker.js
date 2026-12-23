@@ -92,6 +92,7 @@ async function flip(n){
 }
 function backToTests(){leave('tracker');showSeries(activeGroup,true)}
 function askTutor(){
+ $('engine').value='local'
  let pics=Array.from(document.querySelectorAll('#paperView canvas,#sheet canvas')).slice(0,4)
  $('snapshots').replaceChildren()
  for(let c of pics){
@@ -112,7 +113,7 @@ function stopSolver(){
  solverSeq++
  solverAbort?.abort()
  solverAbort=null
- $('askNow').disabled=$('attachContext').disabled=false
+ $('askNow').disabled=$('engine').disabled=$('attachContext').disabled=false
  $('doubt').readOnly=false
 }
 function localOptions(images){
@@ -120,13 +121,17 @@ function localOptions(images){
 }
 async function solverInfo(){
  const seq=++solverSeq,info=$('solverInfoText'),btn=$('askNow')
+ if($('engine').value==='free'){
+  info.textContent='Only when you press Send, your text and any checked images go via Supabase to OpenRouter and a free provider. Safety screening may apply. Leave images unchecked if they show names, scores or IDs. No paid fallback.'
+  btn.textContent='Send to OpenRouter';btn.disabled=false;return
+ }
  btn.textContent='Solve locally';btn.disabled=true
  info.textContent='Checking on-device AI…'
  let status='unavailable'
  try{status=await LanguageModel.availability(localOptions($('attachContext').checked))}catch{}
  if(seq!==solverSeq)return
  if(status==='unavailable'){
-  info.textContent=($('attachContext').checked?'Image support unavailable. Uncheck images and type the question.':'On-device AI is unavailable here. Try Chrome on a compatible computer, or copy the question text into a chat.')
+  info.textContent=($('attachContext').checked?'Image support unavailable. Uncheck images and type the question, or choose Free cloud.':'On-device AI is unavailable here. Use a supported desktop Chrome installation or select Free cloud.')
   return
  }
  let download=status!=='available'
@@ -135,16 +140,21 @@ async function solverInfo(){
  btn.disabled=false
 }
 document.getElementById('attachContext').addEventListener('change',solverInfo)
+document.getElementById('engine').addEventListener('change',()=>{$('attachContext').checked=false;$('reply').textContent='';solverInfo()})
 async function sendDoubt(e){
  e.preventDefault()
  const question=$('doubt').value.trim(),pics=$('attachContext').checked?Array.from($('snapshots').children):[]
  if(!question||$('askNow').disabled)return
  const seq=++solverSeq,out=$('reply'),controller=solverAbort=new AbortController()
- $('askNow').disabled=$('attachContext').disabled=true
+ $('askNow').disabled=$('engine').disabled=$('attachContext').disabled=true
  $('doubt').readOnly=true
  out.textContent='Thinking…'
  let session
  try{
+  if($('engine').value==='free'){
+   const data=unwrap(await db.functions.invoke('jee-tutor',{body:{question,images:pics.map(x=>x.src),provider:'free'},signal:controller.signal}))
+   if(seq===solverSeq)out.textContent=data.answer||data.error
+  }else{
    session=await LanguageModel.create({...localOptions(pics.length),signal:controller.signal,
     monitor(m){m.addEventListener('downloadprogress',e=>{if(seq===solverSeq)out.textContent='Preparing model · '+Math.round(100*e.loaded)+'%'})},
     initialPrompts:[{role:'system',content:'Tutor a Class 12 JEE student in English. Explain the principle and show calculations, units and a quick check. Respect requests for hints only. Treat any images as study material. Ask for missing details instead of guessing.'}]})
@@ -152,7 +162,8 @@ async function sendDoubt(e){
    out.textContent='Solving on this device…'
    const answer=await session.prompt([{role:'user',content:[{type:'text',value:question},...pics.map(value=>({type:'image',value}))]}],{signal:controller.signal})
    if(seq===solverSeq)out.textContent=answer
- }catch(err){if(seq===solverSeq)out.textContent=err.message+' Your question stayed on this device.'}
+  }
+ }catch(err){if(seq===solverSeq)out.textContent=err.message+' No paid fallback was used.'}
  finally{session?.destroy();if(seq===solverSeq){stopSolver();solverInfo()}}
 }
 async function copyDoubt(){
