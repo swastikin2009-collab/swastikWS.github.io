@@ -71,7 +71,7 @@ async function readTest(i){
   let blob=new Blob(parts.map(x=>Uint8Array.from(atob(x.body),c=>c.charCodeAt(0))),{type:'application/pdf'})
   let doc=await openDoc(blob)
   if(token!==readToken){doc.destroy();return}
-  reader={doc,url:URL.createObjectURL(blob),page:1}
+  reader={doc,hideFooter:!!r.keyOnly,url:URL.createObjectURL(blob),page:1}
   $('readStatus').textContent=r.keyOnly?'Response sheet with answer key. No worked steps supplied.':'Read-only · Detailed solutions'
   $('controls').innerHTML=`<button onclick="flip(reader.page-1)">←</button><label>Page <input id="pageNumber" type="number" min="1" max="${doc.numPages}" style="width:80px" onchange="flip(+this.value)"> / ${doc.numPages}</label><button onclick="flip(reader.page+1)">→</button><a href="${reader.url}" target="_blank" rel="noopener">Open PDF ↗</a><button onclick="askTutor()">Doubt solver</button>`
   flip(1)
@@ -97,9 +97,16 @@ function askTutor(){
  $('snapshots').replaceChildren()
  for(let c of pics){
   let img=document.createElement('img')
+  if(reader?.hideFooter&&c.closest('#sheet')){
+   const crop=document.createElement('canvas')
+   crop.width=c.width;crop.height=Math.floor(c.height*.88)
+   crop.getContext('2d').drawImage(c,0,0)
+   c=crop
+  }
   img.src=c.toDataURL('image/jpeg',.85);img.style.width='100%';img.alt='Optional context'
   $('snapshots').append(img)
  }
+ $('snapshots').scrollTop=0
  $('contextBox').hidden=!pics.length
  $('attachContext').checked=false
  $('doubt').value=''
@@ -120,10 +127,14 @@ function localOptions(images){
  return {expectedInputs:[{type:'text',languages:['en']},...(images?[{type:'image'}]:[])],expectedOutputs:[{type:'text',languages:['en']}]}
 }
 async function solverInfo(){
+ const count=$('snapshots').children.length
+ const attached=count>0&&$('attachContext').checked
+ $('attachStatus').textContent=attached?'Attached · '+count+' image'+(count===1?'':'s'):'Preview only · The solver will see just your text'
+ $('attachStatus').style.color=attached?'#076149':'#914209'
  const seq=++solverSeq,info=$('solverInfoText'),btn=$('askNow')
  if($('engine').value==='free'){
   info.textContent='Only when you press Send, your text and any checked images go via Supabase to OpenRouter and a free provider. Safety screening may apply. Leave images unchecked if they show names, scores or IDs. No paid fallback.'
-  btn.textContent='Send to OpenRouter';btn.disabled=false;return
+  btn.textContent=attached?'Send text + images to OpenRouter':'Send text only to OpenRouter';btn.disabled=false;return
  }
  btn.textContent='Solve locally';btn.disabled=true
  info.textContent='Checking on-device AI…'
@@ -145,6 +156,11 @@ async function sendDoubt(e){
  e.preventDefault()
  const question=$('doubt').value.trim(),pics=$('attachContext').checked?Array.from($('snapshots').children):[]
  if(!question||$('askNow').disabled)return
+ if(!pics.length&&/^(?:please\s+)?(?:solve|explain|answer|help with)(?:\s+(?:this|it|the|above|question|problem|one|q\.?\s*\d+|step by step|please))*[.!?]*$/i.test(question)){
+  $('reply').textContent=$('snapshots').children.length?'No image attached. Check “Include all previewed images” or type the full question. Nothing was sent.':'Type the full question or wait for the page to load and reopen the solver. Nothing was sent.'
+  if($('snapshots').children.length)$('attachContext').focus()
+  return
+ }
  const seq=++solverSeq,out=$('reply'),controller=solverAbort=new AbortController()
  $('askNow').disabled=$('engine').disabled=$('attachContext').disabled=true
  $('doubt').readOnly=true
