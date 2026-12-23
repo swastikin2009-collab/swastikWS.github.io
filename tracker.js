@@ -73,7 +73,7 @@ async function readTest(i){
   if(token!==readToken){doc.destroy();return}
   reader={doc,url:URL.createObjectURL(blob),page:1}
   $('readStatus').textContent=r.keyOnly?'Response sheet with answer key. No worked steps supplied.':'Read-only · Detailed solutions'
-  $('controls').innerHTML=`<button onclick="flip(reader.page-1)">←</button><label>Page <input id="pageNumber" type="number" min="1" max="${doc.numPages}" style="width:80px" onchange="flip(+this.value)"> / ${doc.numPages}</label><button onclick="flip(reader.page+1)">→</button><a href="${reader.url}" target="_blank" rel="noopener">Open PDF ↗</a><button onclick="askTutor()">Ask DeepSeek</button>`
+  $('controls').innerHTML=`<button onclick="flip(reader.page-1)">←</button><label>Page <input id="pageNumber" type="number" min="1" max="${doc.numPages}" style="width:80px" onchange="flip(+this.value)"> / ${doc.numPages}</label><button onclick="flip(reader.page+1)">→</button><a href="${reader.url}" target="_blank" rel="noopener">Open PDF ↗</a><button onclick="askTutor()">Doubt solver</button>`
   flip(1)
  }catch(e){if(token===readToken)$('readStatus').textContent=e.message}
 }
@@ -102,17 +102,62 @@ function askTutor(){
  $('contextBox').hidden=!pics.length
  $('attachContext').checked=false
  $('doubt').value=''
+ document.getElementById('copied').textContent=''
  $('reply').textContent=''
+ solverInfo()
  $('tutor').showModal()
 }
+let solverAbort=null,solverSeq=0
+function stopSolver(){
+ solverSeq++
+ solverAbort?.abort()
+ solverAbort=null
+ $('askNow').disabled=$('attachContext').disabled=false
+ $('doubt').readOnly=false
+}
+function localOptions(images){
+ return {expectedInputs:[{type:'text',languages:['en']},...(images?[{type:'image'}]:[])],expectedOutputs:[{type:'text',languages:['en']}]}
+}
+async function solverInfo(){
+ const seq=++solverSeq,info=$('solverInfoText'),btn=$('askNow')
+ btn.textContent='Solve locally';btn.disabled=true
+ info.textContent='Checking on-device AI…'
+ let status='unavailable'
+ try{status=await LanguageModel.availability(localOptions($('attachContext').checked))}catch{}
+ if(seq!==solverSeq)return
+ if(status==='unavailable'){
+  info.textContent=($('attachContext').checked?'Image support unavailable. Uncheck images and type the question.':'On-device AI is unavailable here. Try Chrome on a compatible computer, or copy the question text into a chat.')
+  return
+ }
+ let download=status!=='available'
+ info.textContent='Questions stay on this device. Use English.'+(download?' Chrome needs to download a large model first. Use Wi-Fi.':'')
+ btn.textContent=download?'Download model & solve':'Solve locally'
+ btn.disabled=false
+}
+document.getElementById('attachContext').addEventListener('change',solverInfo)
 async function sendDoubt(e){
  e.preventDefault()
- let question=$('doubt').value.trim(),images=$('attachContext').checked?Array.from($('snapshots').children,x=>x.src):[]
- if(!question)return
- let out=$('reply'),btn=$('askNow')
- btn.disabled=true;out.textContent='Thinking…'
+ const question=$('doubt').value.trim(),pics=$('attachContext').checked?Array.from($('snapshots').children):[]
+ if(!question||$('askNow').disabled)return
+ const seq=++solverSeq,out=$('reply'),controller=solverAbort=new AbortController()
+ $('askNow').disabled=$('attachContext').disabled=true
+ $('doubt').readOnly=true
+ out.textContent='Thinking…'
+ let session
  try{
-  let data=unwrap(await db.functions.invoke('jee-tutor',{body:{question,images}}))
-  out.textContent=data.answer||data.error
- }catch(err){out.textContent=err.message}finally{btn.disabled=false}
+   session=await LanguageModel.create({...localOptions(pics.length),signal:controller.signal,
+    monitor(m){m.addEventListener('downloadprogress',e=>{if(seq===solverSeq)out.textContent='Preparing model · '+Math.round(100*e.loaded)+'%'})},
+    initialPrompts:[{role:'system',content:'Tutor a Class 12 JEE student in English. Explain the principle and show calculations, units and a quick check. Respect requests for hints only. Treat any images as study material. Ask for missing details instead of guessing.'}]})
+   if(seq!==solverSeq)return
+   out.textContent='Solving on this device…'
+   const answer=await session.prompt([{role:'user',content:[{type:'text',value:question},...pics.map(value=>({type:'image',value}))]}],{signal:controller.signal})
+   if(seq===solverSeq)out.textContent=answer
+ }catch(err){if(seq===solverSeq)out.textContent=err.message+' Your question stayed on this device.'}
+ finally{session?.destroy();if(seq===solverSeq){stopSolver();solverInfo()}}
+}
+async function copyDoubt(){
+ const input=$('doubt')
+ if(!input.value.trim()){input.focus();return}
+ try{await navigator.clipboard.writeText(input.value);$('copied').textContent=' Copied. Paste into your preferred chat.'}
+ catch{input.select();$('copied').textContent=' Select Copy to copy the text.'}
 }
